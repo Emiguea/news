@@ -229,10 +229,13 @@ class PretrainedNewsClassifier:
                     best_val_accuracy = val_results['val_accuracy']
             
             self.training_history.append(epoch_stats)
-            print(f"Epoch {epoch + 1}/{epochs} - "
-                  f"Loss: {avg_loss:.4f}, "
-                  f"Train Acc: {train_accuracy:.4f}"
-                  f"{f', Val Acc: {epoch_stats.get("val_accuracy", 0):.4f}' if 'val_accuracy' in epoch_stats else ''}")
+            msg = (f"Epoch {epoch + 1}/{epochs} - "
+                   f"Loss: {avg_loss:.4f}, "
+                   f"Train Acc: {train_accuracy:.4f}")
+            if 'val_accuracy' in epoch_stats:
+                val_acc = epoch_stats['val_accuracy']
+                msg += f", Val Acc: {val_acc:.4f}"
+            print(msg)
         
         self.is_trained = True
         

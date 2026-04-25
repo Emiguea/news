@@ -3,15 +3,8 @@ import sys
 import click
 import threading
 import numpy as np
-import logging
 from contextlib import contextmanager
 from typing import Optional, Dict, Any
-
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from src.preprocessor import TextPreprocessor
@@ -20,7 +13,6 @@ from src.classifier import NewsClassifier
 from src.bert_feature_extractor import BERTFeatureExtractor, HybridFeatureExtractor
 from src.pretrained_classifier import PretrainedNewsClassifier
 from src.hard_example_miner import HardExampleMiner, IncrementalLearner
-from src.model_manager import ModelManager, ModelStatus
 from src.database import Database
 from config import (
     CATEGORIES,
@@ -32,15 +24,6 @@ from config import (
     INCREMENTAL_LEARNING_ENABLED,
     MIN_HARD_EXAMPLE_SAMPLES
 )
-
-_global_model_manager: Optional[ModelManager] = None
-
-
-def get_model_manager() -> ModelManager:
-    global _global_model_manager
-    if _global_model_manager is None:
-        _global_model_manager = ModelManager()
-    return _global_model_manager
 
 
 class EnhancedNewsClassificationSystem:
@@ -99,51 +82,35 @@ class EnhancedNewsClassificationSystem:
             return False
     
     def _ensure_models_loaded(self):
-        if not self.is_trained:
-            with self._model_lock:
-                if not self.is_trained:
-                    manager = get_model_manager()
-                    
-                    model_type = None
-                    if self.use_pretrained:
-                        model_type = 'pretrained'
-                    elif self.use_bert:
-                        model_type = 'bert'
-                    else:
-                        model_type = 'classifier'
-                    
-                    status = manager.get_status(model_type)
-                    current_status = status['status']
-                    
-                    if current_status == ModelStatus.LOADING.value:
-                        click.echo(f"⏳ 模型正在加载中 ({model_type})，请稍候...")
-                        click.echo(f"   当前进度: {status['progress']:.1f}% - {status['message']}")
-                        click.echo(f"   建议: 使用 `python main.py warmup` 在服务启动前预热模型")
-                        
-                        if not manager.wait_for_ready(model_type, timeout=120.0):
-                            raise TimeoutError(
-                                f"模型加载超时 ({model_type})。"
-                                f"当前状态: {manager.get_status(model_type)}"
-                            )
-                        self.is_trained = True
-                        
-                    elif current_status == ModelStatus.FAILED.value:
-                        raise RuntimeError(
-                            f"模型加载失败 ({model_type}): {status.get('error', '未知错误')}\n"
-                            f"建议: 重新运行 `python main.py warmup`"
-                        )
-                        
-                    elif current_status == ModelStatus.NOT_LOADED.value:
-                        click.echo(f"\n⚠️  警告: 模型 {model_type} 未预热!")
-                        click.echo(f"   这将导致首次请求阻塞数秒至数十秒（模型下载+初始化）")
-                        click.echo(f"   强烈建议: 先运行 `python main.py warmup` 显式预热\n")
-                        
-                        if not self._load_models():
-                            raise ValueError("模型未训练，请先执行 train 命令训练模型。")
-                        self.is_trained = True
-                        
-                    elif current_status == ModelStatus.READY.value:
-                        self.is_trained = True
+        if self.is_trained:
+            return
+        
+        with self._model_lock:
+            if self.is_trained:
+                return
+            
+            model_desc = ""
+            if self.use_pretrained:
+                model_desc = "预训练分类器"
+            elif self.use_bert:
+                model_desc = "BERT特征提取器"
+            else:
+                model_desc = "传统分类器(TF-IDF)"
+            
+            click.echo(f"\n⚠️  正在加载 {model_desc}...")
+            click.echo(f"   提示: 为避免首次请求延迟，建议先运行 `python main.py warmup` 预热模型\n")
+            
+            if not self._load_models():
+                raise ValueError(
+                    f"模型加载失败 ({model_desc})。\n"
+                    f"可能的原因:\n"
+                    f"  1. 模型文件不存在，需要先执行 train 命令\n"
+                    f"  2. 首次运行深度学习模型，需要从HuggingFace下载(请确保网络连接)\n"
+                    f"  3. 依赖未安装: pip install torch transformers"
+                )
+            
+            self.is_trained = True
+            click.echo(f"✓ {model_desc} 加载完成\n")
     
     def train_from_database(self, classifier_type=None, epochs=None, batch_size=None):
         if classifier_type:
@@ -177,10 +144,13 @@ class EnhancedNewsClassificationSystem:
             
             click.echo("\n训练历史:")
             for epoch_stats in results['history']:
-                click.echo(f"  Epoch {epoch_stats['epoch']}: "
-                          f"Loss={epoch_stats['train_loss']:.4f}, "
-                          f"Train Acc={epoch_stats['train_accuracy']:.4f}"
-                          f"{f', Val Acc={epoch_stats.get(\"val_accuracy\", 0):.4f}' if 'val_accuracy' in epoch_stats else ''}")
+                msg = (f"  Epoch {epoch_stats['epoch']}: "
+                       f"Loss={epoch_stats['train_loss']:.4f}, "
+                       f"Train Acc={epoch_stats['train_accuracy']:.4f}")
+                if 'val_accuracy' in epoch_stats:
+                    val_acc = epoch_stats['val_accuracy']
+                    msg += f", Val Acc={val_acc:.4f}"
+                click.echo(msg)
             
             click.echo("正在保存模型...")
             self.pretrained_classifier.save()
@@ -630,165 +600,152 @@ def history(limit):
 @cli.command()
 @click.option('--bert', '-b', is_flag=True, help='预热BERT特征提取器')
 @click.option('--pretrained', '-p', is_flag=True, help='预热预训练分类器')
-@click.option('--tfidf', '-t', is_flag=True, default=True, help='预热TF-IDF+传统分类器 (默认开启)')
-@click.option('--async', '-a', 'async_mode', is_flag=True, help='异步后台加载(不阻塞)')
-@click.option('--timeout', '-to', default=120.0, type=float, help='同步加载超时时间(秒)')
-def warmup(bert, pretrained, tfidf, async_mode, timeout):
+@click.option('--tfidf', '-t', 'load_tfidf', is_flag=True, help='预热TF-IDF+传统分类器')
+@click.option('--all', '-a', 'load_all', is_flag=True, help='预热所有模型')
+@click.option('--async', 'async_mode', is_flag=True, help='异步后台加载(不阻塞，仅输出提示)')
+def warmup(bert, pretrained, load_tfidf, load_all, async_mode):
     """显式预热模型，避免首次请求延迟
     
     使用示例:
-      python main.py warmup --bert --pretrained  # 预热所有模型
-      python main.py warmup --tfidf              # 仅预热传统模型
-      python main.py warmup -b -p -a              # 后台异步预热
+      python main.py warmup --all                   # 预热所有模型
+      python main.py warmup --bert --pretrained     # 预热BERT和预训练分类器
+      python main.py warmup --tfidf                 # 仅预热TF-IDF传统模型
     """
-    manager = get_model_manager()
+    if load_all:
+        load_bert = True
+        load_pretrained = True
+        use_tfidf = True
+    else:
+        load_bert = bert
+        load_pretrained = pretrained
+        use_tfidf = load_tfidf
     
-    click.echo("\n" + "="*70)
-    click.echo("模型预热管理器")
-    click.echo("="*70)
-    click.echo(f"设备: {'CUDA可用' if __import__('torch').cuda.is_available() else '仅CPU'}")
-    click.echo(f"加载模式: {'异步后台' if async_mode else '同步阻塞'}")
-    click.echo("="*70)
-    
-    click.echo("\n即将加载的模型:")
-    if bert:
-        click.echo("  ✓ BERT特征提取器")
-    if pretrained:
-        click.echo("  ✓ 预训练分类器")
-    if tfidf:
-        click.echo("  ✓ TF-IDF + 传统分类器")
-    
-    if not any([bert, pretrained, tfidf]):
-        click.echo("\n⚠️  未指定任何模型，请使用 --bert, --pretrained, 或 --tfidf")
+    if not any([load_bert, load_pretrained, use_tfidf]):
+        click.echo("\n⚠️  未指定任何模型!")
+        click.echo("使用方法:")
+        click.echo("  python main.py warmup --all          预热所有模型")
+        click.echo("  python main.py warmup --bert         仅预热BERT")
+        click.echo("  python main.py warmup --pretrained   仅预热预训练分类器")
+        click.echo("  python main.py warmup --tfidf        仅预热TF-IDF传统模型")
         sys.exit(1)
     
-    click.echo("\n开始预热...")
+    click.echo("\n" + "="*60)
+    click.echo("模型预热")
+    click.echo("="*60)
     
-    if async_mode:
-        def on_complete(success, error=None):
-            if success:
-                click.echo("\n✓ 异步预热完成!")
-                status = manager.get_status()
-                for model, info in status['models'].items():
-                    click.echo(f"  - {model}: {info['status']} (耗时: {info['duration']:.2f}s)")
-            else:
-                click.echo(f"\n✗ 异步预热失败: {error}")
-        
-        result = manager.warmup(
-            load_bert=bert,
-            load_pretrained=pretrained,
-            load_tfidf=tfidf,
-            async_mode=True,
-            on_complete=on_complete
-        )
-        
-        click.echo(f"\n{result['message']}")
-        click.echo(f"提示: 使用 `python main.py health` 查看加载进度")
-        
-    else:
-        result = manager.warmup(
-            load_bert=bert,
-            load_pretrained=pretrained,
-            load_tfidf=tfidf,
-            async_mode=False
-        )
-        
-        click.echo("\n" + "="*70)
-        click.echo("预热结果")
-        click.echo("="*70)
-        
-        for model_type, info in result['models'].items():
-            status = info['status']
-            icon = "✓" if status == 'ready' else "⚠" if status == 'loading' else "✗"
-            click.echo(f"  {icon} {model_type}: {status}")
-            if info.get('duration'):
-                click.echo(f"      耗时: {info['duration']:.2f}s")
-            if info.get('message'):
-                click.echo(f"      信息: {info['message']}")
-            if info.get('error'):
-                click.echo(f"      错误: {info['error']}")
-        
-        click.echo("="*70)
-        
-        all_ready = all(
-            info['status'] == 'ready' 
-            for mt, info in result['models'].items()
-            if (mt == 'bert' and bert) or 
-               (mt == 'pretrained' and pretrained) or 
-               (mt in ['tfidf', 'classifier'] and tfidf)
-        )
-        
-        if all_ready:
-            click.echo("\n✓ 所有模型已就绪，可以开始处理请求!")
-        else:
-            click.echo("\n⚠  部分模型加载失败或未就绪")
+    try:
+        import torch
+        click.echo(f"PyTorch 可用: {'✓ CUDA' if torch.cuda.is_available() else '✓ CPU'}")
+    except ImportError:
+        click.echo("✗ PyTorch 未安装，无法加载深度学习模型")
+        if load_bert or load_pretrained:
+            click.echo("提示: 运行 `pip install torch transformers` 安装依赖")
             sys.exit(1)
-
-
-@cli.command()
-@click.option('--model', '-m', default=None, 
-              type=click.Choice(['bert', 'pretrained', 'tfidf', 'classifier', 'all']),
-              help='查看特定模型的健康状态')
-def health(model):
-    """查看模型健康状态和加载进度
     
-    使用示例:
-      python main.py health              # 查看所有模型状态
-      python main.py health -m bert     # 仅查看BERT状态
-    """
-    manager = get_model_manager()
+    click.echo("\n待加载模型:")
+    if load_bert:
+        click.echo("  • BERT 特征提取器")
+    if load_pretrained:
+        click.echo("  • 预训练分类器")
+    if use_tfidf:
+        click.echo("  • TF-IDF + 传统分类器")
     
-    if model and model != 'all':
-        status = manager.get_status(model)
-        click.echo("\n" + "="*60)
-        click.echo(f"模型健康状态: {model}")
-        click.echo("="*60)
-        click.echo(f"状态: {status['status']}")
-        click.echo(f"进度: {status['progress']:.1f}%")
-        click.echo(f"当前消息: {status['message'] or '无'}")
-        click.echo(f"已运行: {status['duration']:.2f}s")
-        
-        if status.get('error'):
-            click.echo(f"\n错误: {status['error']}")
-        
-        click.echo("="*60)
-        
-        if status['status'] == 'ready':
-            click.echo("\n✓ 模型已就绪!")
-        elif status['status'] == 'loading':
-            click.echo("\n⏳ 模型正在加载中...")
-        else:
-            click.echo("\n✗ 模型未加载或加载失败")
-            click.echo(f"提示: 运行 `python main.py warmup -m {model}` 进行预热")
+    click.echo("\n开始加载... (首次下载可能需要数分钟)")
+    click.echo("-"*60)
+    
+    import time
+    results = {}
+    
+    if load_bert:
+        click.echo("\n[1/3] 加载 BERT 特征提取器...")
+        start = time.time()
+        try:
+            from src.bert_feature_extractor import BERTFeatureExtractor
+            extractor = BERTFeatureExtractor()
+            extractor.load_model()
+            results['bert'] = {'success': True, 'time': time.time() - start}
+            click.echo(f"    ✓ 完成，耗时 {results['bert']['time']:.2f}s")
+        except Exception as e:
+            results['bert'] = {'success': False, 'error': str(e), 'time': time.time() - start}
+            click.echo(f"    ✗ 失败: {e}")
+    
+    if load_pretrained:
+        click.echo("\n[2/3] 加载预训练分类器...")
+        start = time.time()
+        try:
+            from src.pretrained_classifier import PretrainedNewsClassifier
+            classifier = PretrainedNewsClassifier()
+            classifier.load_model()
+            results['pretrained'] = {'success': True, 'time': time.time() - start}
+            click.echo(f"    ✓ 完成，耗时 {results['pretrained']['time']:.2f}s")
+        except Exception as e:
+            results['pretrained'] = {'success': False, 'error': str(e), 'time': time.time() - start}
+            click.echo(f"    ✗ 失败: {e}")
+    
+    if use_tfidf:
+        click.echo("\n[3/3] 加载 TF-IDF + 传统分类器...")
+        start = time.time()
+        try:
+            import os
+            import joblib
+            from config import TFIDF_MODEL_PATH, CLASSIFIER_MODEL_PATH
             
-    else:
-        status = manager.get_status()
-        
-        click.echo("\n" + "="*70)
-        click.echo("系统健康状态")
-        click.echo("="*70)
-        click.echo(f"整体就绪: {'✓ 是' if status['overall_ready'] else '✗ 否'}")
-        click.echo("\n各模型状态:")
-        
-        for model_type, info in status['models'].items():
-            st = info['status']
-            icon = "✓" if st == 'ready' else "⏳" if st == 'loading' else "○" if st == 'not_loaded' else "✗"
-            click.echo(f"  {icon} {model_type:12s}: {st:12s} ", nl=False)
-            
-            if info.get('duration') and info['duration'] > 0:
-                click.echo(f"({info['duration']:.1f}s) ", nl=False)
-            if info.get('progress', 0) > 0 and info['status'] == 'loading':
-                click.echo(f"[{info['progress']:.0f}%]")
+            tfidf_ok = False
+            if os.path.exists(TFIDF_MODEL_PATH):
+                _ = joblib.load(TFIDF_MODEL_PATH)
+                tfidf_ok = True
+                click.echo("    ✓ TF-IDF 向量器已加载")
             else:
-                click.echo("")
+                click.echo("    ⚠ TF-IDF 模型不存在 (需要先训练)")
+            
+            classifier_ok = False
+            if os.path.exists(CLASSIFIER_MODEL_PATH):
+                _ = joblib.load(CLASSIFIER_MODEL_PATH)
+                classifier_ok = True
+                click.echo("    ✓ 分类器已加载")
+            else:
+                click.echo("    ⚠ 分类器模型不存在 (需要先训练)")
+            
+            results['tfidf'] = {
+                'success': tfidf_ok or classifier_ok,
+                'time': time.time() - start,
+                'tfidf_loaded': tfidf_ok,
+                'classifier_loaded': classifier_ok
+            }
+        except Exception as e:
+            results['tfidf'] = {'success': False, 'error': str(e), 'time': time.time() - start}
+            click.echo(f"    ✗ 失败: {e}")
+    
+    click.echo("\n" + "="*60)
+    click.echo("预热完成")
+    click.echo("="*60)
+    
+    total_success = 0
+    total_attempted = 0
+    
+    for name, res in results.items():
+        total_attempted += 1
+        if res.get('success'):
+            total_success += 1
+            icon = "✓"
+            status = "成功"
+        else:
+            icon = "✗"
+            status = "失败"
         
-        click.echo("="*70)
-        
-        any_loading = any(info['status'] == 'loading' for info in status['models'].values())
-        if any_loading:
-            click.echo("\n⏳ 模型正在后台加载中，稍后再次运行此命令查看进度")
-        elif not status['overall_ready']:
-            click.echo("\n💡 提示: 运行 `python main.py warmup --bert --pretrained` 预热模型")
+        click.echo(f"  {icon} {name:12s}: {status:6s} 耗时: {res.get('time', 0):.2f}s")
+        if res.get('error'):
+            click.echo(f"      错误: {res['error']}")
+    
+    click.echo("="*60)
+    
+    if total_success == total_attempted and total_attempted > 0:
+        click.echo("\n✓ 所有指定模型已预热完成！")
+        click.echo("  现在可以正常处理请求，不会有首次加载延迟。")
+    else:
+        click.echo(f"\n⚠  完成: {total_success}/{total_attempted} 个模型")
+        if total_success == 0:
+            sys.exit(1)
 
 
 if __name__ == '__main__':
