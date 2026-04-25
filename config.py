@@ -1,0 +1,59 @@
+import os
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+CATEGORIES = ['政治', '经济', '体育', '娱乐', '科技', '教育']
+NUM_CLASSES = len(CATEGORIES)
+
+DATABASE_URL = os.environ.get('DATABASE_URL', f'sqlite:///{os.path.join(BASE_DIR, "news.db")}')
+
+STOPWORDS_PATH = os.path.join(BASE_DIR, 'data', 'stopwords.txt')
+
+MODEL_PATH = os.path.join(BASE_DIR, 'models')
+TFIDF_MODEL_PATH = os.path.join(MODEL_PATH, 'tfidf_vectorizer.pkl')
+CLASSIFIER_MODEL_PATH = os.path.join(MODEL_PATH, 'classifier.pkl')
+
+TFIDF_MAX_FEATURES = 8000
+TFIDF_NGRAM_RANGE = (1, 3)
+TFIDF_MIN_DF = 2
+TFIDF_MAX_DF = 0.85
+
+DEFAULT_CLASSIFIER = 'svm'
+
+RANDOM_STATE = 42
+
+BERT_MODEL_NAME = 'hfl/chinese-roberta-wwm-ext'
+BERT_MAX_LENGTH = 256
+BERT_EMBEDDING_DIM = 768
+BERT_MODEL_PATH = os.path.join(MODEL_PATH, 'bert_extractor')
+
+TITLE_WEIGHT = 2.0
+
+CONFIDENCE_THRESHOLD = 0.7
+MIN_HARD_EXAMPLE_SAMPLES = 50
+
+PRETRAINED_MODEL_PATH = os.path.join(MODEL_PATH, 'pretrained_classifier')
+PRETRAINED_MAX_LENGTH = 256
+PRETRAINED_BATCH_SIZE = 16
+PRETRAINED_EPOCHS = 3
+PRETRAINED_LEARNING_RATE = 2e-5
+PRETRAINED_WARMUP_RATIO = 0.1
+PRETRAINED_WEIGHT_DECAY = 0.01
+
+INCREMENTAL_LEARNING_ENABLED = True
+INCREMENTAL_BATCH_SIZE = 32
+INCREMENTAL_VALIDATION_SPLIT = 0.1
+
+HARD_EXAMPLE_MIN_CONFIDENCE = 0.3
+HARD_EXAMPLE_MAX_CONFIDENCE = 0.7
+HARD_EXAMPLE_MARGIN = 0.1
+
+HF_HUB_OFFLINE = os.environ.get('HF_HUB_OFFLINE', '0') == '1'
+HF_HOME = os.environ.get('HF_HOME', os.path.expanduser('~/.cache/huggingface'))
+TRANSFORMERS_CACHE = os.environ.get('TRANSFORMERS_CACHE', os.path.expanduser('~/.cache/huggingface/hub'))
+
+MODEL_WARMUP_TIMEOUT = 120.0
+MODEL_LOAD_PROGRESS_INTERVAL = 1.0
+
+ALLOW_LAZY_LOAD_FALLBACK = True
+LAZY_LOAD_WARNING_ENABLED = True
