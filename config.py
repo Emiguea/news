@@ -12,9 +12,11 @@ MODEL_PATH = os.path.join(BASE_DIR, 'models')
 TFIDF_MODEL_PATH = os.path.join(MODEL_PATH, 'tfidf_vectorizer.pkl')
 CLASSIFIER_MODEL_PATH = os.path.join(MODEL_PATH, 'classifier.pkl')
 
-TFIDF_MAX_FEATURES = 5000
-TFIDF_NGRAM_RANGE = (1, 2)
+TFIDF_MAX_FEATURES = 8000
+TFIDF_NGRAM_RANGE = (1, 3)
+TFIDF_MIN_DF = 2
+TFIDF_MAX_DF = 0.85
 
-DEFAULT_CLASSIFIER = 'naive_bayes'
+DEFAULT_CLASSIFIER = 'svm'
 
 RANDOM_STATE = 42
