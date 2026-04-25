@@ -65,9 +65,23 @@ class Database:
         self.engine = create_engine(self.database_url, echo=False)
         self.SessionLocal = sessionmaker(bind=self.engine)
         Base.metadata.create_all(self.engine)
+        self._disposed = False
 
     def get_session(self):
         return self.SessionLocal()
+
+    def close(self):
+        if not self._disposed:
+            if hasattr(self, 'engine') and self.engine:
+                self.engine.dispose()
+            self._disposed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
 
     def add_news_corpus(self, title, content, category, source=None):
         session = self.get_session()

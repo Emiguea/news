@@ -81,31 +81,31 @@ SAMPLE_DATA = [
 
 
 def load_sample_data():
-    db = Database()
-    stats = db.get_corpus_statistics()
-    
-    if stats['total'] > 0:
-        print(f"数据库中已有 {stats['total']} 条数据")
-        print("是否清空并重新导入示例数据？(y/n)")
-        choice = input().strip().lower()
-        if choice != 'y':
-            print("跳过数据导入")
-            return
-    
-    print("正在导入示例数据...")
-    for item in SAMPLE_DATA:
-        db.add_news_corpus(
-            title=item['title'],
-            content=item['content'],
-            category=item['category'],
-            source=item['source']
-        )
-    
-    stats = db.get_corpus_statistics()
-    print(f"\n导入完成！共导入 {stats['total']} 条数据")
-    print("\n数据统计:")
-    for category, count in stats['by_category'].items():
-        print(f"  {category}: {count} 条")
+    with Database() as db:
+        stats = db.get_corpus_statistics()
+        
+        if stats['total'] > 0:
+            print(f"数据库中已有 {stats['total']} 条数据")
+            print("是否清空并重新导入示例数据？(y/n)")
+            choice = input().strip().lower()
+            if choice != 'y':
+                print("跳过数据导入")
+                return
+        
+        print("正在导入示例数据...")
+        for item in SAMPLE_DATA:
+            db.add_news_corpus(
+                title=item['title'],
+                content=item['content'],
+                category=item['category'],
+                source=item['source']
+            )
+        
+        stats = db.get_corpus_statistics()
+        print(f"\n导入完成！共导入 {stats['total']} 条数据")
+        print("\n数据统计:")
+        for category, count in stats['by_category'].items():
+            print(f"  {category}: {count} 条")
 
 
 if __name__ == '__main__':
